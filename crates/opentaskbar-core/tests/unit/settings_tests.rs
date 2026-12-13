@@ -3,12 +3,56 @@ use super::*;
 #[test]
 fn three_dimensional_alt_tab_is_opt_in_and_round_trips() {
     assert!(!DockSettings::default().enable_3d_alt_tab);
+    assert_eq!(
+        DockSettings::default().alt_tab_style,
+        AltTabStyle::CoverFlow
+    );
     let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
     assert!(!settings.enable_3d_alt_tab);
+    assert_eq!(settings.alt_tab_style, AltTabStyle::CoverFlow);
     settings.enable_3d_alt_tab = true;
     let encoded = serde_json::to_string(&settings).unwrap();
     let restored: DockSettings = serde_json::from_str(&encoded).unwrap();
     assert!(restored.enable_3d_alt_tab);
+    assert_eq!(restored.alt_tab_style, AltTabStyle::CoverFlow);
+}
+
+#[test]
+fn alt_tab_style_round_trips_all_21_variants_and_capture_flags() {
+    assert_eq!(AltTabStyle::ALL.len(), 21);
+    let mut keys = std::collections::HashSet::new();
+    let mut live_count = 0usize;
+    let mut non_live_count = 0usize;
+    for style in AltTabStyle::ALL {
+        assert!(keys.insert(style.locale_key()));
+        let settings = DockSettings {
+            alt_tab_style: style,
+            ..DockSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let restored: DockSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.alt_tab_style, style);
+        if style.uses_live_capture() {
+            live_count += 1;
+        } else {
+            non_live_count += 1;
+            assert!(matches!(
+                style,
+                AltTabStyle::IconStrip
+                    | AltTabStyle::VerticalList
+                    | AltTabStyle::IconGrid
+                    | AltTabStyle::RadialWheel
+            ));
+        }
+    }
+    assert_eq!(live_count, 17);
+    assert_eq!(non_live_count, 4);
+    let unknown: DockSettings =
+        serde_json::from_str(r#"{"AltTabStyle":"UnrecognizedFutureStyle"}"#).unwrap();
+    assert_eq!(unknown.alt_tab_style, AltTabStyle::Unknown);
+    assert_eq!(unknown.alt_tab_style.resolved(), AltTabStyle::CoverFlow);
+    assert_eq!(unknown.alt_tab_style.locale_key(), "AltTabStyleCoverFlow");
+    assert!(unknown.alt_tab_style.uses_live_capture());
 }
 
 fn temp_dir(name: &str) -> PathBuf {

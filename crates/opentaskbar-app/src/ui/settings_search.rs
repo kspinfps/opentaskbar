@@ -1329,6 +1329,11 @@ pub(crate) fn catalog(
                 "alt+tab alt tab 3d window switcher carousel",
             ),
             (
+                "SettingsAltTabStyle",
+                "",
+                "alt+tab alt tab style layout animation switcher cover flow flip stack cascade reflective deck carousel overview grid helix fan panorama tunnel rolodex cube sphere shuffle domino compact grid titled grid icon strip vertical list icon grid radial wheel",
+            ),
+            (
                 "CommandPaletteCompat",
                 "",
                 "command palette launcher powertoys cmdpal flow raycast fluent search listary ueli keypirinha everything wox topmost focus flyout",

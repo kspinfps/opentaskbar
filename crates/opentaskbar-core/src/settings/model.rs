@@ -389,6 +389,105 @@ pub enum AiUsageRing {
     Unknown,
 }
 
+/// Visual layout and animation style of the opt-in Alt+Tab window switcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AltTabStyle {
+    #[default]
+    CoverFlow,
+    FlipStack,
+    Cascade,
+    ReflectiveDeck,
+    Carousel,
+    OverviewGrid,
+    Helix,
+    Fan,
+    Panorama,
+    Tunnel,
+    Rolodex,
+    Cube,
+    Sphere,
+    Shuffle,
+    Domino,
+    CompactGrid,
+    TitledGrid,
+    IconStrip,
+    VerticalList,
+    IconGrid,
+    RadialWheel,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
+}
+
+impl AltTabStyle {
+    pub const ALL: [Self; 21] = [
+        Self::CoverFlow,
+        Self::FlipStack,
+        Self::Cascade,
+        Self::ReflectiveDeck,
+        Self::Carousel,
+        Self::OverviewGrid,
+        Self::Helix,
+        Self::Fan,
+        Self::Panorama,
+        Self::Tunnel,
+        Self::Rolodex,
+        Self::Cube,
+        Self::Sphere,
+        Self::Shuffle,
+        Self::Domino,
+        Self::CompactGrid,
+        Self::TitledGrid,
+        Self::IconStrip,
+        Self::VerticalList,
+        Self::IconGrid,
+        Self::RadialWheel,
+    ];
+
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::CoverFlow,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn locale_key(self) -> &'static str {
+        match self {
+            Self::CoverFlow | Self::Unknown => "AltTabStyleCoverFlow",
+            Self::FlipStack => "AltTabStyleFlipStack",
+            Self::Cascade => "AltTabStyleCascade",
+            Self::ReflectiveDeck => "AltTabStyleReflectiveDeck",
+            Self::Carousel => "AltTabStyleCarousel",
+            Self::OverviewGrid => "AltTabStyleOverviewGrid",
+            Self::Helix => "AltTabStyleHelix",
+            Self::Fan => "AltTabStyleFan",
+            Self::Panorama => "AltTabStylePanorama",
+            Self::Tunnel => "AltTabStyleTunnel",
+            Self::Rolodex => "AltTabStyleRolodex",
+            Self::Cube => "AltTabStyleCube",
+            Self::Sphere => "AltTabStyleSphere",
+            Self::Shuffle => "AltTabStyleShuffle",
+            Self::Domino => "AltTabStyleDomino",
+            Self::CompactGrid => "AltTabStyleCompactGrid",
+            Self::TitledGrid => "AltTabStyleTitledGrid",
+            Self::IconStrip => "AltTabStyleIconStrip",
+            Self::VerticalList => "AltTabStyleVerticalList",
+            Self::IconGrid => "AltTabStyleIconGrid",
+            Self::RadialWheel => "AltTabStyleRadialWheel",
+        }
+    }
+
+    #[must_use]
+    pub const fn uses_live_capture(self) -> bool {
+        !matches!(
+            self,
+            Self::IconStrip | Self::VerticalList | Self::IconGrid | Self::RadialWheel
+        )
+    }
+}
+
 /// `DockMetrics`: the single source of truth for dock geometry (all values DIPs).
 pub mod dock_metrics {
     use super::{DockGapUnit, DockHeightMode, DockSize};
@@ -1021,6 +1120,9 @@ pub struct DockSettings {
     /// Opt in to replacing the system Alt+Tab switcher.
     #[serde(default)]
     pub enable_3d_alt_tab: bool,
+    /// Visual layout style of the Alt+Tab window switcher (default `CoverFlow`).
+    #[serde(default)]
+    pub alt_tab_style: AltTabStyle,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1369,6 +1471,7 @@ impl Default for DockSettings {
             replace_windows_taskbar: true,
             command_palette_compat_enabled: true,
             enable_3d_alt_tab: false,
+            alt_tab_style: AltTabStyle::CoverFlow,
 
             language: default_language(),
             ui_font_family: String::new(),
