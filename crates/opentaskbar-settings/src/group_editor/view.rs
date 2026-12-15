@@ -79,7 +79,10 @@ pub fn run_app_group_editor(args: AppGroupEditorArgs) {
     } else {
         snapshot.ui_font_family.clone()
     });
-    let work_area = args.monitor_work_area.or_else(win32::cursor_work_area);
+    let work_area = args
+        .monitor_work_area
+        .or_else(win32::cursor_work_area)
+        .or_else(win32::primary_work_area);
     let dock_reserve_px = args.dock_reserve_px.unwrap_or(0).max(0) as f32;
     let reduced_motion = !opentaskbar_platform::win32_helpers::client_area_animations_enabled();
     let platform = match gpui_platform_windows::WindowsPlatform::new(false) {
@@ -1821,7 +1824,8 @@ mod win32 {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        MonitorFromPoint, MonitorFromRect,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetCursorPos, HWND_TOPMOST, SW_RESTORE, SWP_NOACTIVATE, SetForegroundWindow,
@@ -1853,6 +1857,15 @@ mod win32 {
         Some((work.left, work.top, work.right, work.bottom))
     }
 
+    /// Work area of the primary monitor, in physical px; the last resort
+    /// when neither the dock nor the cursor names a monitor.
+    pub(super) fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+        // SAFETY: read-only monitor lookup by value.
+        let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let work = monitor_info(monitor)?.rcWork;
+        Some((work.left, work.top, work.right, work.bottom))
+    }
+
     /// The GPUI display showing the physical work `area`, and that area in
     /// the display's logical coordinates.
     pub(super) fn locate_display(
@@ -1868,27 +1881,48 @@ mod win32 {
         // SAFETY: read-only monitor lookup by value.
         let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONEAREST) };
         let screen = monitor_info(monitor)?.rcMonitor;
-        let screen_width = (screen.right - screen.left) as f32;
-        let screen_height = (screen.bottom - screen.top) as f32;
-        if screen_width <= 0.0 || screen_height <= 0.0 {
-            return None;
-        }
+        let screen = (screen.left, screen.top, screen.right, screen.bottom);
         cx.displays().into_iter().find_map(|display| {
             let bounds = display.bounds();
-            let scale = screen_width / f32::from(bounds.size.width).max(1.0);
-            let matches = (f32::from(bounds.origin.x) * scale - screen.left as f32).abs() < 2.0
-                && (f32::from(bounds.origin.y) * scale - screen.top as f32).abs() < 2.0
-                && (f32::from(bounds.size.height) * scale - screen_height).abs() < 2.0;
-            matches.then(|| {
-                let logical = Bounds {
-                    origin: point(px(area.0 as f32 / scale), px(area.1 as f32 / scale)),
-                    size: size(
-                        px((area.2 - area.0) as f32 / scale),
-                        px((area.3 - area.1) as f32 / scale),
-                    ),
-                };
-                (display.id(), logical)
-            })
+            let logical = logical_work_bounds(
+                screen,
+                area,
+                (
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                ),
+            )?;
+            Some((display.id(), logical))
+        })
+    }
+
+    /// The physical work `area` in the logical coordinates of the display
+    /// whose logical rectangle `(x, y, width, height)` shows the physical
+    /// `screen` rectangle `(left, top, right, bottom)`; `None` for any other
+    /// monitor. The scale follows from the width ratio, so fractional DPI
+    /// scales round-trip.
+    pub(super) fn logical_work_bounds(
+        screen: (i32, i32, i32, i32),
+        area: (i32, i32, i32, i32),
+        display: (f32, f32, f32, f32),
+    ) -> Option<Bounds<Pixels>> {
+        let screen_width = (screen.2 - screen.0) as f32;
+        let screen_height = (screen.3 - screen.1) as f32;
+        if screen_width <= 0.0 || screen_height <= 0.0 || display.2 < 1.0 {
+            return None;
+        }
+        let scale = screen_width / display.2;
+        let matches = (display.0 * scale - screen.0 as f32).abs() < 2.0
+            && (display.1 * scale - screen.1 as f32).abs() < 2.0
+            && (display.3 * scale - screen_height).abs() < 2.0;
+        matches.then(|| Bounds {
+            origin: point(px(area.0 as f32 / scale), px(area.1 as f32 / scale)),
+            size: size(
+                px((area.2 - area.0) as f32 / scale),
+                px((area.3 - area.1) as f32 / scale),
+            ),
         })
     }
 
@@ -1941,6 +1975,43 @@ mod view_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_area_converts_to_logical_bounds_per_dpi() {
+        // 150 % display: 2880x1620 physical shown as 1920x1080 logical, work
+        // area minus a 120 px physical bottom strip.
+        let screen = (0, 0, 2880, 1620);
+        let area = (0, 0, 2880, 1500);
+        let bounds = win32::logical_work_bounds(screen, area, (0.0, 0.0, 1920.0, 1080.0))
+            .expect("same monitor matches");
+        assert_eq!(f32::from(bounds.origin.x), 0.0);
+        assert_eq!(f32::from(bounds.size.width), 1920.0);
+        assert_eq!(f32::from(bounds.size.height), 1000.0);
+    }
+
+    #[test]
+    fn work_area_keeps_secondary_monitor_offset_in_logical_space() {
+        // 200 % monitor left of the primary: physical x -3840..0, logical
+        // origin -1920, work area starts 40 px below the top.
+        let screen = (-3840, 0, 0, 2160);
+        let area = (-3840, 40, 0, 2160);
+        let bounds = win32::logical_work_bounds(screen, area, (-1920.0, 0.0, 1920.0, 1080.0))
+            .expect("secondary monitor matches");
+        assert_eq!(f32::from(bounds.origin.x), -1920.0);
+        assert_eq!(f32::from(bounds.origin.y), 20.0);
+        assert_eq!(f32::from(bounds.size.height), 1060.0);
+    }
+
+    #[test]
+    fn work_area_rejects_other_monitors() {
+        let area = (1920, 0, 3840, 1040);
+        // The primary display (origin 0,0) is not the dock's monitor.
+        let other =
+            win32::logical_work_bounds((1920, 0, 3840, 1080), area, (0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(other.map(|_| ()), None);
+        let empty = win32::logical_work_bounds((0, 0, 0, 0), area, (0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(empty.map(|_| ()), None);
+    }
 
     #[test]
     fn unpremultiply_restores_straight_alpha() {
