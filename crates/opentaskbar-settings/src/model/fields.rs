@@ -577,14 +577,26 @@ impl SettingsView {
         read: std::rc::Rc<StepperRead>,
         write: std::rc::Rc<StepperWrite>,
         cx: &mut Context<Self>,
-    ) -> crate::a11y::Labelled {
+    ) -> AnyElement {
         use plainui::accessibility::{
             AccessibilityInfo, SemanticRole, wrap_accessible_with_actions,
         };
         use plainui::semantic_actions::{ActionError, SemanticAction};
+        let readout_id = gpui::ElementId::from(SharedString::from(format!("{id}-readout")));
+        // While typing a value, the readout is a focused edit control showing the
+        // typed text; commit or cancel restores the slider below.
+        if self.stepper_edit.as_ref().is_some_and(|edit| edit.id == id) {
+            let (mut info, handler) =
+                self.text_field_semantics(crate::ActiveTextField::Stepper(id), cx);
+            let focus = self.stepper_edit_focus.clone();
+            return crate::a11y::labelled(readout_id, move |name, _, _| {
+                info.name = name;
+                wrap_accessible_with_actions(readout.into_any_element(), info, Some(focus), handler)
+            })
+            .into_any_element();
+        }
         let now = read(&self.settings);
         let entity = cx.entity().downgrade();
-        let readout_id = gpui::ElementId::from(SharedString::from(format!("{id}-readout")));
         crate::a11y::labelled(readout_id, move |name, _, _| {
             let mut info = AccessibilityInfo::for_role(SemanticRole::Slider);
             info.name = name;
@@ -640,6 +652,7 @@ impl SettingsView {
                 }),
             )
         })
+        .into_any_element()
     }
 }
 
@@ -934,6 +947,15 @@ impl SettingsView {
         self.picker_state_mut(id).clear();
     }
 
+    /// Replaces a picker's query from typing or assistive technology and runs
+    /// the online district search the place picker needs.
+    fn set_picker_query(&mut self, id: &str, query: String, cx: &mut Context<Self>) {
+        self.picker_state_mut(id).set_query(query);
+        if id == "weather-place" {
+            self.search_weather_places(cx);
+        }
+    }
+
     /// Searchable variant of [`Self::make_dropdown`]: text edits and arrow navigation update the
     /// shared state; Enter/Escape are resolved by the component against the filtered list.
     pub(crate) fn make_searchable_dropdown(
@@ -994,10 +1016,7 @@ impl SettingsView {
                                 event.keystroke.key_char.as_deref(),
                                 false,
                             ) {
-                                this.picker_state_mut(&key_id).set_query(buffer);
-                                if key_id == "weather-place" {
-                                    this.search_weather_places(cx);
-                                }
+                                this.set_picker_query(&key_id, buffer, cx);
                             }
                         }
                     }
@@ -1015,6 +1034,16 @@ impl SettingsView {
                 cx.notify();
             });
         });
+
+        let entity = cx.entity().downgrade();
+        let query_id = id.to_owned();
+        let set_query: crate::components::SearchableDropdownQueryHandler =
+            std::rc::Rc::new(move |query, _window, app| {
+                let _ = entity.update(app, |this, cx| {
+                    this.set_picker_query(&query_id, query, cx);
+                    cx.notify();
+                });
+            });
 
         let entity = cx.entity().downgrade();
         let active_id = id.to_owned();
@@ -1047,6 +1076,7 @@ impl SettingsView {
                 on_key_down,
                 on_close,
                 active: read_active,
+                set_query,
             },
         )
     }

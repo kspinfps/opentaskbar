@@ -2685,6 +2685,7 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
                 })),
                 on_close: Rc::new(|_, _| {}),
                 active: Rc::new(move |app: &mut gpui::App| entity.read(app).state.active),
+                set_query: Rc::new(|_, _, _| {}),
             };
             div().size_full().child(searchable_dropdown(
                 "test-ddl-enter",

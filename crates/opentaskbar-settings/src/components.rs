@@ -655,6 +655,10 @@ pub type SearchableDropdownKeyHandler =
 /// two steps instead of both reusing the value captured at render time.
 pub type SearchableDropdownActiveHandler = std::rc::Rc<dyn Fn(&mut gpui::App) -> usize>;
 
+/// Replaces the whole query, as assistive technology does through a Value pattern.
+pub type SearchableDropdownQueryHandler =
+    std::rc::Rc<dyn Fn(String, &mut gpui::Window, &mut gpui::App)>;
+
 /// Callbacks supplied by the owning entity for a [`searchable_dropdown`].
 pub struct SearchableDropdownHandlers {
     pub on_toggle: DropdownSelectHandler,
@@ -663,6 +667,8 @@ pub struct SearchableDropdownHandlers {
     pub on_key_down: SearchableDropdownKeyHandler,
     pub on_close: DropdownSelectHandler,
     pub active: SearchableDropdownActiveHandler,
+    /// Replaces the query text; shares the owner's typing path.
+    pub set_query: SearchableDropdownQueryHandler,
 }
 
 /// Coalesces repeated filter passes while the user types. This never serves a

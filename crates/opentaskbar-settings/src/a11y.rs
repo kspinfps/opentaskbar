@@ -14,7 +14,6 @@
 //! PlainUI controls already register.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
@@ -98,31 +97,82 @@ impl Element for NameScope {
     }
 }
 
-type BuildNamed = Box<dyn FnOnce(Option<SharedString>, &mut Window, &mut App) -> AnyElement>;
-type BuildFocused =
-    Box<dyn FnOnce(Option<SharedString>, FocusHandle, &mut Window, &mut App) -> AnyElement>;
+/// How a [`Labelled`] control is built once its row name is known. Builders are
+/// stored by value (no boxing), so wrapping a control costs no heap allocation
+/// beyond the closure captures the control itself needs.
+pub(crate) trait BuildControl: 'static {
+    /// Whether the builder receives a focus handle kept in element state.
+    const TRACKS_FOCUS: bool;
 
-enum Build {
-    Named(BuildNamed),
-    Focused(BuildFocused),
+    fn build(
+        self,
+        name: Option<SharedString>,
+        focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement;
+}
+
+/// Builder of [`labelled`].
+pub(crate) struct Named<F>(F);
+
+impl<F> BuildControl for Named<F>
+where
+    F: FnOnce(Option<SharedString>, &mut Window, &mut App) -> AnyElement + 'static,
+{
+    const TRACKS_FOCUS: bool = false;
+
+    fn build(
+        self,
+        name: Option<SharedString>,
+        _focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        (self.0)(name, window, cx)
+    }
+}
+
+/// Builder of [`focus_tracked`].
+pub(crate) struct Focused<F>(F);
+
+impl<F> BuildControl for Focused<F>
+where
+    F: FnOnce(Option<SharedString>, FocusHandle, &mut Window, &mut App) -> AnyElement + 'static,
+{
+    const TRACKS_FOCUS: bool = true;
+
+    fn build(
+        self,
+        name: Option<SharedString>,
+        focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let focus = focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+        (self.0)(name, focus, window, cx)
+    }
 }
 
 /// A control built lazily while it requests layout, so it can read the name of
 /// its enclosing [`NameScope`] and, for [`focus_tracked`], a focus handle that
 /// persists across frames.
-pub(crate) struct Labelled {
+///
+/// The wrapper reuses the control's own element id: the control becomes its
+/// only child, so the id stays unique among siblings and no id is allocated.
+pub(crate) struct Labelled<B> {
     id: ElementId,
-    build: Option<Build>,
+    build: Option<B>,
 }
 
 /// Builds the control with the enclosing row's name (if any).
-pub(crate) fn labelled(
-    control_id: ElementId,
-    build: impl FnOnce(Option<SharedString>, &mut Window, &mut App) -> AnyElement + 'static,
-) -> Labelled {
+pub(crate) fn labelled<F>(control_id: ElementId, build: F) -> Labelled<Named<F>>
+where
+    F: FnOnce(Option<SharedString>, &mut Window, &mut App) -> AnyElement + 'static,
+{
     Labelled {
-        id: wrapper_id(control_id),
-        build: Some(Build::Named(Box::new(build))),
+        id: control_id,
+        build: Some(Named(build)),
     }
 }
 
@@ -131,21 +181,17 @@ pub(crate) fn labelled(
 /// pass this handle instead, so the accessibility node can report keyboard
 /// focus. The handle is a plain tab stop at index 0, exactly what an internal
 /// `focusable()` handle is.
-pub(crate) fn focus_tracked(
-    control_id: ElementId,
-    build: impl FnOnce(Option<SharedString>, FocusHandle, &mut Window, &mut App) -> AnyElement + 'static,
-) -> Labelled {
+pub(crate) fn focus_tracked<F>(control_id: ElementId, build: F) -> Labelled<Focused<F>>
+where
+    F: FnOnce(Option<SharedString>, FocusHandle, &mut Window, &mut App) -> AnyElement + 'static,
+{
     Labelled {
-        id: wrapper_id(control_id),
-        build: Some(Build::Focused(Box::new(build))),
+        id: control_id,
+        build: Some(Focused(build)),
     }
 }
 
-fn wrapper_id(control_id: ElementId) -> ElementId {
-    ElementId::NamedChild(Arc::new(control_id), SharedString::new_static("a11y"))
-}
-
-impl Element for Labelled {
+impl<B: BuildControl> Element for Labelled<B> {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
 
@@ -164,20 +210,21 @@ impl Element for Labelled {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, AnyElement) {
-        let name = scoped_name();
-        let mut child = match (self.build.take(), id) {
-            (Some(Build::Named(build)), _) => build(name, window, cx),
-            (Some(Build::Focused(build)), Some(id)) => {
-                let focus = window.with_element_state(id, |state: Option<FocusHandle>, _| {
-                    let handle = state.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
-                    (handle.clone(), handle)
-                });
-                build(name, focus, window, cx)
+        let mut child = match self.build.take() {
+            Some(build) => {
+                let focus = match id {
+                    Some(id) if B::TRACKS_FOCUS => Some(window.with_element_state(
+                        id,
+                        |state: Option<FocusHandle>, _| {
+                            let handle = state.unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+                            (handle.clone(), handle)
+                        },
+                    )),
+                    _ => None,
+                };
+                build.build(scoped_name(), focus, window, cx)
             }
-            (Some(Build::Focused(build)), None) => {
-                build(name, cx.focus_handle().tab_stop(true), window, cx)
-            }
-            (None, _) => gpui::Empty.into_any_element(),
+            None => gpui::Empty.into_any_element(),
         };
         let layout = child.request_layout(window, cx);
         (layout, child)
@@ -278,9 +325,28 @@ impl crate::SettingsView {
         focus: FocusHandle,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        use plainui::accessibility::{
-            AccessibilityInfo, SemanticRole, wrap_accessible_with_actions,
-        };
+        let (mut info, handler) = self.text_field_semantics(field, cx);
+        info.name = Some(name.into());
+        plainui::accessibility::wrap_accessible_with_actions(
+            element.into_any_element(),
+            info,
+            Some(focus),
+            handler,
+        )
+    }
+
+    /// Unnamed edit-control semantics for `field`: its text (bullets for
+    /// secrets) as the value, and a SetText handler that replaces the whole
+    /// text through [`Self::apply_text_edit`].
+    pub(crate) fn text_field_semantics(
+        &self,
+        field: crate::ActiveTextField,
+        cx: &mut gpui::Context<Self>,
+    ) -> (
+        plainui::accessibility::AccessibilityInfo,
+        plainui::semantic_actions::SemanticActionHandler,
+    ) {
+        use plainui::accessibility::{AccessibilityInfo, SemanticRole};
         use plainui::semantic_actions::{ActionError, SemanticAction};
         let (text, _) = self.text_field_ref(field);
         let value: SharedString = if field.is_secret() {
@@ -289,14 +355,10 @@ impl crate::SettingsView {
             SharedString::from(text.to_owned())
         };
         let mut info = AccessibilityInfo::for_role(SemanticRole::TextInput);
-        info.name = Some(name.into());
         info.value_text = Some(value.clone());
         info.text_value = Some(value);
         let entity = cx.entity().downgrade();
-        wrap_accessible_with_actions(
-            element.into_any_element(),
-            info,
-            Some(focus),
+        let handler: plainui::semantic_actions::SemanticActionHandler =
             std::rc::Rc::new(move |action, _, window, app| {
                 let SemanticAction::SetText(text) = action else {
                     return Err(ActionError::Unsupported);
@@ -307,8 +369,8 @@ impl crate::SettingsView {
                         this.apply_text_edit(field, 0..len, &text, window, cx);
                     })
                     .map_err(|_| ActionError::NotRegistered)
-            }),
-        )
+            });
+        (info, handler)
     }
 }
 
@@ -532,6 +594,133 @@ mod tests {
             cx.update(|_, app| view.read(app).search_text.clone()),
             "scale"
         );
+
+        crate::window_chrome::reset_window_change_signal();
+    }
+
+    /// The node whose element path carries `id` (paths shift between frames,
+    /// the explicit ids inside them do not).
+    fn with_id(nodes: &[AccessibilityNode], role: SemanticRole, id: &str) -> AccessibilityNode {
+        nodes
+            .iter()
+            .find(|node| {
+                node.info.role == role && node.path.iter().any(|seg| seg.to_string().contains(id))
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("no {role:?} node under {id:?}"))
+    }
+
+    #[gpui::test]
+    fn searchable_dropdown_input_accepts_focus_and_text(cx: &mut TestAppContext) {
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
+        let (view, cx) = open(cx);
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                this.page = opentaskbar_ui::settings_search::SettingsPage::Themes;
+                cx.notify();
+            });
+        });
+        redraw(cx);
+
+        let combo = named(&tree(cx), SemanticRole::ComboBox, &loc::t("UiFontFamily"));
+        dispatch(cx, &combo, SemanticAction::Expand);
+        assert_eq!(
+            cx.update(|_, app| view.read(app).open_dropdown.clone()),
+            Some("ui-font-family".to_owned())
+        );
+
+        let placeholder = loc::t("DropdownSearchPlaceholder");
+        let input = named(&tree(cx), SemanticRole::TextInput, &placeholder);
+        dispatch(cx, &input, SemanticAction::Focus);
+        assert!(cx.update(|window, app| view.read(app).font_picker_focus.is_focused(window)));
+
+        let input = named(&tree(cx), SemanticRole::TextInput, &placeholder);
+        assert!(input.focused, "the picker input reports keyboard focus");
+        dispatch(cx, &input, SemanticAction::SetText("mono".into()));
+        assert_eq!(
+            cx.update(|_, app| view.read(app).font_picker.query.clone()),
+            "mono"
+        );
+        let input = named(&tree(cx), SemanticRole::TextInput, &placeholder);
+        assert_eq!(input.info.value_text.as_deref(), Some("mono"));
+
+        crate::window_chrome::reset_window_change_signal();
+    }
+
+    #[gpui::test]
+    fn stepper_edit_is_a_focused_text_input_until_committed(cx: &mut TestAppContext) {
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
+        let (view, cx) = open(cx);
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                this.settings.dock_width_mode = opentaskbar_core::settings::DockWidthMode::Pixels;
+                this.settings.dock_width_pixels = 600;
+                cx.notify();
+            });
+        });
+        redraw(cx);
+        let slider = with_id(&tree(cx), SemanticRole::Slider, "dock-width-value-readout");
+        assert_eq!(slider.info.value_now, Some(600.0));
+
+        cx.update(|window, app| {
+            view.update(app, |this, cx| {
+                this.begin_stepper_edit(
+                    crate::StepperEdit {
+                        id: "dock-width-value",
+                        value: "600".to_owned(),
+                        selection: 0..0,
+                        min: 72,
+                        max: 5000,
+                        suffix: " px".to_owned(),
+                        read: std::rc::Rc::new(|s| s.dock_width_pixels),
+                        write: std::rc::Rc::new(|s, v| s.dock_width_pixels = v),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        redraw(cx);
+        let nodes = tree(cx);
+        let editor = with_id(&nodes, SemanticRole::TextInput, "dock-width-value-readout");
+        assert!(editor.focused, "the active editor reports keyboard focus");
+        assert_eq!(editor.info.value_text.as_deref(), Some("600"));
+        assert_eq!(
+            editor.info.name, slider.info.name,
+            "the editor keeps the row name"
+        );
+
+        // Typing through the Value pattern edits the buffer, not the setting.
+        dispatch(cx, &editor, SemanticAction::SetText("640".into()));
+        let editor = with_id(
+            &tree(cx),
+            SemanticRole::TextInput,
+            "dock-width-value-readout",
+        );
+        assert_eq!(editor.info.value_text.as_deref(), Some("640"));
+        assert_eq!(
+            cx.update(|_, app| view.read(app).settings.dock_width_pixels),
+            600
+        );
+
+        // Commit writes the value and restores the slider semantics.
+        cx.update(|_, app| {
+            view.update(app, |this, cx| assert!(this.commit_stepper_edit(cx)));
+        });
+        redraw(cx);
+        let nodes = tree(cx);
+        assert!(
+            nodes
+                .iter()
+                .all(|node| node.info.role != SemanticRole::TextInput
+                    || !node
+                        .path
+                        .iter()
+                        .any(|seg| seg.to_string().contains("dock-width-value"))),
+            "no editor node remains after commit"
+        );
+        let slider = with_id(&nodes, SemanticRole::Slider, "dock-width-value-readout");
+        assert_eq!(slider.info.value_now, Some(640.0));
 
         crate::window_chrome::reset_window_change_signal();
     }

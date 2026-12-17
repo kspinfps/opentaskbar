@@ -67,7 +67,7 @@ pub(super) fn accessible_trigger(
     label: SharedString,
     on_toggle: DropdownSelectHandler,
     button: impl FnOnce() -> Button + 'static,
-) -> crate::a11y::Labelled {
+) -> impl IntoElement {
     use plainui::accessibility::{AccessibilityInfo, wrap_accessible_with_actions};
     use plainui::semantic_actions::{ActionError, SemanticAction};
     crate::a11y::focus_tracked(trigger_id.into(), move |scoped, focus, _, _| {

@@ -162,6 +162,7 @@ pub fn searchable_dropdown(
         on_key_down,
         on_close,
         active: read_active,
+        set_query,
     } = handlers;
 
     let current = options
@@ -437,7 +438,7 @@ pub fn searchable_dropdown(
                 cx.refresh_windows();
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(plainui::accessibility::wrap_accessible(
+            .child(plainui::accessibility::wrap_accessible_with_actions(
                 apply_focus_ring(
                     div()
                         .id(SharedString::from(format!("sdd-input-{id}")))
@@ -463,6 +464,15 @@ pub fn searchable_dropdown(
                 .into_any_element(),
                 input_info,
                 Some(focus.clone()),
+                // SetValue replaces the query through the owner's typing path;
+                // Focus is resolved by PlainUI from the registered focus handle.
+                std::rc::Rc::new(move |action, _, window, cx| match action {
+                    plainui::semantic_actions::SemanticAction::SetText(text) => {
+                        set_query(text, window, cx);
+                        Ok(())
+                    }
+                    _ => Err(plainui::semantic_actions::ActionError::Unsupported),
+                }),
             ));
 
         if filtered.is_empty() {

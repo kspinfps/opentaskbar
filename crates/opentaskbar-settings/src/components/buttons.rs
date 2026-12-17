@@ -630,7 +630,7 @@ fn hold_stepper_button(
     name: SharedString,
     on_step: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
     on_release: std::rc::Rc<StepReleaseHandler>,
-) -> crate::a11y::Labelled {
+) -> impl IntoElement {
     use plainui::accessibility::{AccessibilityInfo, SemanticRole, wrap_accessible_with_actions};
     use plainui::semantic_actions::{ActionError, SemanticAction};
     let theme = *theme;
